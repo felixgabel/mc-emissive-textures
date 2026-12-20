@@ -1,8 +1,7 @@
 {
   "pack": {
-    "min_format": 69,
-    "max_format": 75,
-    "description": "Makes ancient debris glow to enhance visibility. (OptiFine/Continuity required)"
+    "description": "§7v1.0.0 §8by §7keepray\n§8Requires §cContinuity",
+    "min_format": [97, 0],
+    "max_format": 120
   }
 }
-
