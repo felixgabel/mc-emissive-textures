@@ -16,7 +16,7 @@ jobs:
         with:
           ref: ${{ github.event.release.tag_name }}
 
-      - name: Create resource pack archives
+      - name: Create resource pack bundle
         shell: bash
         run: |
           python3 - <<'PY'
@@ -34,6 +34,7 @@ jobs:
               raise SystemExit("No resource packs found.")
 
           names = set()
+          archives = []
           for pack in packs:
               name = pack.name.removeprefix("§l").removesuffix("§r§8")
               if not name or name in names:
@@ -41,15 +42,21 @@ jobs:
               names.add(name)
 
               archive_name = f"§l{name}§r§8.zip"
-              with ZipFile(output / archive_name, "w", ZIP_DEFLATED) as archive:
+              archive_path = output / archive_name
+              with ZipFile(archive_path, "w", ZIP_DEFLATED) as archive:
                   for file in sorted(pack.rglob("*")):
                       if file.is_file():
                           archive.write(file, file.relative_to(pack))
+              archives.append(archive_path)
               print(f"Packaged {pack.name} as {archive_name}")
+
+          with ZipFile(output.parent / "UNZIP_ME.zip", "w") as bundle:
+              for archive in archives:
+                  bundle.write(archive, archive.name)
           PY
 
-      - name: Upload archives to release
+      - name: Upload bundle to release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$RELEASE_TAG" "$RUNNER_TEMP"/resource-packs/*.zip --clobber
+        run: gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/UNZIP_ME.zip" --clobber
