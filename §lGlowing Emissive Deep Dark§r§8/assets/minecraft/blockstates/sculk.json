@@ -1,0 +1,11 @@
+{
+  "variants": {
+    "": [
+      { "model": "minecraft:block/sculk" },
+      { "model": "minecraft:block/sculk_0" },
+      { "model": "minecraft:block/sculk_1" },
+      { "model": "minecraft:block/sculk_2" },
+      { "model": "minecraft:block/sculk_3" }
+    ]
+  }
+}
