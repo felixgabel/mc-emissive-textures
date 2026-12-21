@@ -44,9 +44,9 @@ jobs:
               raise SystemExit("No resource packs found in src/.")
 
           # An empty Modrinth ID disables Modrinth publishing; CurseForge is not published yet.
-          missing_ids = [pack.name for pack in packs if not (pack / "publishing.json").is_file()]
-          if missing_ids:
-              raise SystemExit(f"Missing publishing.json for: {', '.join(missing_ids)}")
+          missing_publishing_config = [pack.name for pack in packs if not (pack / "publishing.json").is_file()]
+          if missing_publishing_config:
+              raise SystemExit(f"Missing publishing.json for: {', '.join(missing_publishing_config)}")
 
           archives = []
           matrix = []
