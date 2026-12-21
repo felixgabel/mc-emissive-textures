@@ -1,4 +1,4 @@
-name: Package resource packs
+name: Release Resource Packs
 
 on:
   release:
