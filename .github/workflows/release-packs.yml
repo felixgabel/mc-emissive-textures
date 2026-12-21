@@ -53,11 +53,11 @@ jobs:
           output.mkdir()
 
           packs = sorted(
-              path for path in Path.cwd().iterdir()
+              path for path in Path("src").iterdir()
               if path.is_dir() and (path / "pack.mcmeta").is_file()
           )
           if not packs:
-              raise SystemExit("No resource packs found.")
+              raise SystemExit("No resource packs found in src/.")
 
           projects = json.loads(os.environ["MODRINTH_PROJECTS"])
           project_ids = {project["name"]: project["id"].strip() for project in projects}
