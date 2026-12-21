@@ -62,7 +62,8 @@ jobs:
               with ZipFile(archive_path, "w", ZIP_DEFLATED) as archive:
                   for file in sorted(pack.rglob("*")):
                       if file.is_file() and file not in (
-                          publishing_file, pack / "README.md", pack / "modrinth.png"
+                          publishing_file, pack / "README.md",
+                          pack / "modrinth.png", pack / "modrinth.gif"
                       ):
                           archive.write(file, file.relative_to(pack))
 
@@ -99,15 +100,25 @@ jobs:
                   if not readme.is_file() or not readme.read_text(encoding="utf-8").strip():
                       raise SystemExit(f"Missing or empty description: {readme}")
 
-                  icon = pack / "modrinth.png"
-                  if icon.exists():
+                  icons = [
+                      pack / f"modrinth.{extension}"
+                      for extension in ("png", "gif")
+                      if (pack / f"modrinth.{extension}").exists()
+                  ]
+                  if len(icons) > 1:
+                      raise SystemExit(f"Use only one Modrinth icon in {pack}: PNG or GIF.")
+                  icon = icons[0] if icons else None
+                  if icon is not None:
                       if not icon.is_file():
                           raise SystemExit(f"Modrinth icon is not a file: {icon}")
                       if icon.stat().st_size > 256 * 1024:
                           raise SystemExit(f"Modrinth icon exceeds 256 KiB: {icon}")
                       with icon.open("rb") as image:
-                          if image.read(8) != b"\x89PNG\r\n\x1a\n":
-                              raise SystemExit(f"Modrinth icon is not a PNG: {icon}")
+                          signature = image.read(8)
+                      if icon.suffix == ".png" and signature != b"\x89PNG\r\n\x1a\n":
+                          raise SystemExit(f"Modrinth icon is not a PNG: {icon}")
+                      if icon.suffix == ".gif" and signature[:6] not in (b"GIF87a", b"GIF89a"):
+                          raise SystemExit(f"Modrinth icon is not a GIF: {icon}")
 
                   archive_path, archive_name = create_pack_archive(pack, output)
                   archives.append(archive_path)
@@ -119,6 +130,7 @@ jobs:
                               "id": project_id,
                               "file": archive_name,
                               "summary": summary,
+                              "icon": icon.suffix[1:] if icon is not None else "",
                           }
                       )
                   print(f"Packaged {pack.name} as {archive_name}")
@@ -195,6 +207,7 @@ jobs:
           MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
           MODRINTH_PROJECT: ${{ matrix.id }}
           MODRINTH_SUMMARY: ${{ matrix.summary }}
+          MODRINTH_ICON: ${{ matrix.icon }}
           PACK_NAME: ${{ matrix.name }}
         shell: bash
         run: |
@@ -248,11 +261,15 @@ jobs:
               f"description and summary for {pack.name}",
           )
 
-          icon = pack / "modrinth.png"
-          if icon.is_file():
+          icon_type = os.environ["MODRINTH_ICON"]
+          if icon_type:
+              icon = pack / f"modrinth.{icon_type}"
               update_project(
-                  project_url + "/icon?ext=png", icon.read_bytes(), "image/png", f"icon from {icon}"
+                  project_url + f"/icon?ext={icon_type}",
+                  icon.read_bytes(),
+                  f"image/{icon_type}",
+                  f"icon from {icon}",
               )
           else:
-              print(f"No {icon}; keeping the existing Modrinth icon.")
+              print(f"No Modrinth icon in {pack}; keeping the existing icon.")
           PY
