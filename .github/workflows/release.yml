@@ -32,22 +32,26 @@ jobs:
           from pathlib import Path
           from zipfile import ZIP_DEFLATED, ZipFile
 
-          def load_modrinth_id(pack: Path) -> str:
+          def load_publishing_settings(pack: Path) -> tuple[str, str]:
               publishing_file = pack / "publishing.json"
               try:
-                  ids = json.loads(publishing_file.read_text(encoding="utf-8"))
+                  settings = json.loads(publishing_file.read_text(encoding="utf-8"))
               except json.JSONDecodeError as error:
                   raise SystemExit(f"Invalid JSON in {publishing_file}: {error}") from error
 
-              if not isinstance(ids, dict) or not all(
-                  isinstance(ids.get(platform), str)
+              if not isinstance(settings, dict) or not all(
+                  isinstance(settings.get(platform), str)
                   for platform in ("modrinth", "curseforge")
               ):
                   raise SystemExit(
                       f"{publishing_file} must contain string IDs for modrinth and curseforge."
                   )
 
-              return ids["modrinth"].strip()
+              summary = settings.get("summary")
+              if not isinstance(summary, str) or not summary.strip():
+                  raise SystemExit(f"{publishing_file} must contain a non-empty summary.")
+
+              return settings["modrinth"].strip(), summary.strip()
 
 
           def create_pack_archive(pack: Path, output: Path) -> tuple[Path, str]:
@@ -57,7 +61,9 @@ jobs:
 
               with ZipFile(archive_path, "w", ZIP_DEFLATED) as archive:
                   for file in sorted(pack.rglob("*")):
-                      if file.is_file() and file not in (publishing_file, pack / "README.md"):
+                      if file.is_file() and file not in (
+                          publishing_file, pack / "README.md", pack / "modrinth.png"
+                      ):
                           archive.write(file, file.relative_to(pack))
 
               return archive_path, archive_name
@@ -88,17 +94,32 @@ jobs:
               archives = []
               matrix = []
               for pack in packs:
-                  project_id = load_modrinth_id(pack)
+                  project_id, summary = load_publishing_settings(pack)
                   readme = pack / "README.md"
                   if not readme.is_file() or not readme.read_text(encoding="utf-8").strip():
                       raise SystemExit(f"Missing or empty description: {readme}")
+
+                  icon = pack / "modrinth.png"
+                  if icon.exists():
+                      if not icon.is_file():
+                          raise SystemExit(f"Modrinth icon is not a file: {icon}")
+                      if icon.stat().st_size > 256 * 1024:
+                          raise SystemExit(f"Modrinth icon exceeds 256 KiB: {icon}")
+                      with icon.open("rb") as image:
+                          if image.read(8) != b"\x89PNG\r\n\x1a\n":
+                              raise SystemExit(f"Modrinth icon is not a PNG: {icon}")
 
                   archive_path, archive_name = create_pack_archive(pack, output)
                   archives.append(archive_path)
 
                   if project_id:
                       matrix.append(
-                          {"name": pack.name, "id": project_id, "file": archive_name}
+                          {
+                              "name": pack.name,
+                              "id": project_id,
+                              "file": archive_name,
+                              "summary": summary,
+                          }
                       )
                   print(f"Packaged {pack.name} as {archive_name}")
 
@@ -169,10 +190,11 @@ jobs:
           loaders: minecraft
           game-versions: ${{ env.MINECRAFT_VERSION }}
 
-      - name: Update ${{ matrix.name }} description on Modrinth
+      - name: Update ${{ matrix.name }} project on Modrinth
         env:
           MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
           MODRINTH_PROJECT: ${{ matrix.id }}
+          MODRINTH_SUMMARY: ${{ matrix.summary }}
           PACK_NAME: ${{ matrix.name }}
         shell: bash
         run: |
@@ -184,34 +206,53 @@ jobs:
           from urllib.parse import quote
           from urllib.request import Request, urlopen
 
-          readme = Path("src") / os.environ["PACK_NAME"] / "README.md"
+          pack = Path("src") / os.environ["PACK_NAME"]
+          readme = pack / "README.md"
           body = readme.read_text(encoding="utf-8")
           if not body.strip():
               raise SystemExit(f"Description is empty: {readme}")
 
           project = quote(os.environ["MODRINTH_PROJECT"], safe="")
-          request = Request(
-              f"https://api.modrinth.com/v2/project/{project}",
-              data=json.dumps({"body": body}).encode("utf-8"),
-              headers={
-                  "Authorization": os.environ["MODRINTH_TOKEN"],
-                  "Content-Type": "application/json",
-                  "User-Agent": "felixgabel/mc-emissive-textures (GitHub Actions)",
-              },
-              method="PATCH",
-          )
-          try:
-              with urlopen(request, timeout=30) as response:
-                  if response.status != 204:
-                      raise SystemExit(
-                          f"Unexpected response updating {readme}: HTTP {response.status}"
-                      )
-          except HTTPError as error:
-              raise SystemExit(
-                  f"Failed to update {readme}: HTTP {error.code} {error.reason}"
-              ) from error
-          except URLError as error:
-              raise SystemExit(f"Failed to update {readme}: {error.reason}") from error
+          project_url = f"https://api.modrinth.com/v2/project/{project}"
 
-          print(f"Updated Modrinth description from {readme}")
+          def update_project(url: str, data: bytes, content_type: str, label: str) -> None:
+              request = Request(
+                  url,
+                  data=data,
+                  headers={
+                      "Authorization": os.environ["MODRINTH_TOKEN"],
+                      "Content-Type": content_type,
+                      "User-Agent": "felixgabel/mc-emissive-textures (GitHub Actions)",
+                  },
+                  method="PATCH",
+              )
+              try:
+                  with urlopen(request, timeout=30) as response:
+                      if response.status != 204:
+                          raise SystemExit(
+                              f"Unexpected response updating {label}: HTTP {response.status}"
+                          )
+              except HTTPError as error:
+                  raise SystemExit(
+                      f"Failed to update {label}: HTTP {error.code} {error.reason}"
+                  ) from error
+              except URLError as error:
+                  raise SystemExit(f"Failed to update {label}: {error.reason}") from error
+
+              print(f"Updated Modrinth {label}")
+
+          update_project(
+              project_url,
+              json.dumps({"body": body, "description": os.environ["MODRINTH_SUMMARY"]}).encode("utf-8"),
+              "application/json",
+              f"description and summary for {pack.name}",
+          )
+
+          icon = pack / "modrinth.png"
+          if icon.is_file():
+              update_project(
+                  project_url + "/icon?ext=png", icon.read_bytes(), "image/png", f"icon from {icon}"
+              )
+          else:
+              print(f"No {icon}; keeping the existing Modrinth icon.")
           PY
