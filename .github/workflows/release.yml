@@ -27,59 +27,90 @@ jobs:
         shell: bash
         run: |
           python3 - <<'PY'
-          import os
           import json
+          import os
           from pathlib import Path
           from zipfile import ZIP_DEFLATED, ZipFile
 
-          temp = Path(os.environ["RUNNER_TEMP"])
-          output = temp / "resource-packs"
-          output.mkdir()
+          def load_modrinth_id(pack: Path) -> str:
+              publishing_file = pack / "publishing.json"
+              try:
+                  ids = json.loads(publishing_file.read_text(encoding="utf-8"))
+              except json.JSONDecodeError as error:
+                  raise SystemExit(f"Invalid JSON in {publishing_file}: {error}") from error
 
-          packs = sorted(
-              path for path in Path("src").iterdir()
-              if path.is_dir() and (path / "pack.mcmeta").is_file()
-          )
-          if not packs:
-              raise SystemExit("No resource packs found in src/.")
+              if not isinstance(ids, dict) or not all(
+                  isinstance(ids.get(platform), str)
+                  for platform in ("modrinth", "curseforge")
+              ):
+                  raise SystemExit(
+                      f"{publishing_file} must contain string IDs for modrinth and curseforge."
+                  )
 
-          # An empty Modrinth ID disables Modrinth publishing; CurseForge is not published yet.
-          missing_publishing_config = [pack.name for pack in packs if not (pack / "publishing.json").is_file()]
-          if missing_publishing_config:
-              raise SystemExit(f"Missing publishing.json for: {', '.join(missing_publishing_config)}")
+              return ids["modrinth"].strip()
 
-          archives = []
-          matrix = []
-          for pack in packs:
+
+          def create_pack_archive(pack: Path, output: Path) -> tuple[Path, str]:
               archive_name = f"§l{pack.name}§r§8.zip"
               archive_path = output / archive_name
-              id_file = pack / "publishing.json"
-              try:
-                  ids = json.loads(id_file.read_text(encoding="utf-8"))
-              except json.JSONDecodeError as error:
-                  raise SystemExit(f"Invalid JSON in {id_file}: {error}") from error
-              if not isinstance(ids, dict) or not all(
-                  isinstance(ids.get(platform), str) for platform in ("modrinth", "curseforge")
-              ):
-                  raise SystemExit(f"{id_file} must contain string IDs for modrinth and curseforge.")
-              project_id = ids["modrinth"].strip()
+              publishing_file = pack / "publishing.json"
+
               with ZipFile(archive_path, "w", ZIP_DEFLATED) as archive:
                   for file in sorted(pack.rglob("*")):
-                      if file.is_file() and file.name != ".DS_Store" and file != id_file:
+                      if file.is_file() and file != publishing_file:
                           archive.write(file, file.relative_to(pack))
-              archives.append(archive_path)
-              if project_id:
-                  matrix.append({"name": pack.name, "id": project_id, "file": archive_name})
-              print(f"Packaged {pack.name} as {archive_name}")
 
-          bundle_path = temp / "UNZIP_ME.zip"
-          with ZipFile(bundle_path, "w", ZIP_DEFLATED) as bundle:
-              for archive in archives:
-                  bundle.write(archive, archive.name)
+              return archive_path, archive_name
 
-          print(f"Created {bundle_path}")
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as github_output:
-              print("matrix=" + json.dumps(matrix, ensure_ascii=False), file=github_output)
+
+          def main() -> None:
+              temp = Path(os.environ["RUNNER_TEMP"])
+              output = temp / "resource-packs"
+              output.mkdir()
+
+              packs = sorted(
+                  path for path in Path("src").iterdir()
+                  if path.is_dir() and (path / "pack.mcmeta").is_file()
+              )
+              if not packs:
+                  raise SystemExit("No resource packs found in src/.")
+
+              # An empty Modrinth ID disables publishing there; CurseForge is not published yet.
+              missing_configs = [
+                  pack.name for pack in packs
+                  if not (pack / "publishing.json").is_file()
+              ]
+              if missing_configs:
+                  raise SystemExit(
+                      f"Missing publishing.json for: {', '.join(missing_configs)}"
+                  )
+
+              archives = []
+              matrix = []
+              for pack in packs:
+                  project_id = load_modrinth_id(pack)
+                  archive_path, archive_name = create_pack_archive(pack, output)
+                  archives.append(archive_path)
+
+                  if project_id:
+                      matrix.append(
+                          {"name": pack.name, "id": project_id, "file": archive_name}
+                      )
+                  print(f"Packaged {pack.name} as {archive_name}")
+
+              bundle_path = temp / "UNZIP_ME.zip"
+              with ZipFile(bundle_path, "w", ZIP_DEFLATED) as bundle:
+                  for archive in archives:
+                      bundle.write(archive, archive.name)
+
+              print(f"Created {bundle_path}")
+              with open(
+                  os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8"
+              ) as github_output:
+                  print("matrix=" + json.dumps(matrix, ensure_ascii=False), file=github_output)
+
+
+          main()
           PY
 
       - name: Upload packaged files
