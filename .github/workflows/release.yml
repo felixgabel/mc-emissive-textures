@@ -9,21 +9,6 @@ permissions:
 
 env:
   MINECRAFT_VERSION: '26.3'
-  MODRINTH_PROJECTS: |
-    [
-      {"name": "Better Glowing Emissive Ancient Debris", "id": ""},
-      {"name": "Excalibur Glowing Emissive Ores", "id": ""},
-      {"name": "Glowing Emissive Amethyst", "id": ""},
-      {"name": "Glowing Emissive Ancient Debris", "id": ""},
-      {"name": "Glowing Emissive Deep Dark", "id": ""},
-      {"name": "Glowing Emissive End", "id": ""},
-      {"name": "Glowing Emissive Extras", "id": ""},
-      {"name": "Glowing Emissive Light Sources", "id": ""},
-      {"name": "Glowing Emissive Mobs", "id": ""},
-      {"name": "Glowing Emissive Nether", "id": ""},
-      {"name": "Glowing Emissive Pale Garden", "id": ""},
-      {"name": "Glowing Emissive Redstone", "id": ""}
-    ]
 
 jobs:
   package:
@@ -38,9 +23,8 @@ jobs:
           ref: ${{ github.event.release.tag_name }}
 
       - name: Create resource packs
+        id: matrix
         shell: bash
-        env:
-          MODRINTH_PROJECTS: ${{ env.MODRINTH_PROJECTS }}
         run: |
           python3 - <<'PY'
           import os
@@ -59,26 +43,33 @@ jobs:
           if not packs:
               raise SystemExit("No resource packs found in src/.")
 
-          projects = json.loads(os.environ["MODRINTH_PROJECTS"])
-          project_ids = {project["name"]: project["id"].strip() for project in projects}
-          configured_names = set(project_ids)
-          pack_names = {pack.name for pack in packs}
-          missing_configs = sorted(pack_names - configured_names)
-          stale_configs = sorted(configured_names - pack_names)
-          if missing_configs:
-              raise SystemExit(f"Missing Modrinth configuration for: {', '.join(missing_configs)}")
-          if stale_configs:
-              raise SystemExit(f"Unknown entries in MODRINTH_PROJECTS: {', '.join(stale_configs)}")
+          # An empty Modrinth ID disables Modrinth publishing; CurseForge is not published yet.
+          missing_ids = [pack.name for pack in packs if not (pack / "publishing.json").is_file()]
+          if missing_ids:
+              raise SystemExit(f"Missing publishing.json for: {', '.join(missing_ids)}")
 
           archives = []
+          matrix = []
           for pack in packs:
               archive_name = f"§l{pack.name}§r§8.zip"
               archive_path = output / archive_name
+              id_file = pack / "publishing.json"
+              try:
+                  ids = json.loads(id_file.read_text(encoding="utf-8"))
+              except json.JSONDecodeError as error:
+                  raise SystemExit(f"Invalid JSON in {id_file}: {error}") from error
+              if not isinstance(ids, dict) or not all(
+                  isinstance(ids.get(platform), str) for platform in ("modrinth", "curseforge")
+              ):
+                  raise SystemExit(f"{id_file} must contain string IDs for modrinth and curseforge.")
+              project_id = ids["modrinth"].strip()
               with ZipFile(archive_path, "w", ZIP_DEFLATED) as archive:
                   for file in sorted(pack.rglob("*")):
-                      if file.is_file() and file.name != ".DS_Store":
+                      if file.is_file() and file.name != ".DS_Store" and file != id_file:
                           archive.write(file, file.relative_to(pack))
               archives.append(archive_path)
+              if project_id:
+                  matrix.append({"name": pack.name, "id": project_id, "file": archive_name})
               print(f"Packaged {pack.name} as {archive_name}")
 
           bundle_path = temp / "UNZIP_ME.zip"
@@ -87,28 +78,8 @@ jobs:
                   bundle.write(archive, archive.name)
 
           print(f"Created {bundle_path}")
-          PY
-
-      - name: Create publish matrix
-        id: matrix
-        env:
-          MODRINTH_PROJECTS: ${{ env.MODRINTH_PROJECTS }}
-        run: |
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json
-          import os
-
-          projects = json.loads(os.environ["MODRINTH_PROJECTS"])
-          matrix = []
-          for project in projects:
-              project_id = project["id"].strip()
-              if project_id:
-                  matrix.append({
-                      "name": project["name"],
-                      "id": project_id,
-                      "file": f"§l{project['name']}§r§8.zip",
-                  })
-          print("matrix=" + json.dumps(matrix, ensure_ascii=False))
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as github_output:
+              print("matrix=" + json.dumps(matrix, ensure_ascii=False), file=github_output)
           PY
 
       - name: Upload packaged files
