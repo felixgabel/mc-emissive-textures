@@ -7,25 +7,51 @@ on:
 permissions:
   contents: write
 
+env:
+  MINECRAFT_VERSION: '26.3'
+  MODRINTH_PROJECTS: |
+    [
+      {"name": "Better Glowing Emissive Ancient Debris", "id": ""},
+      {"name": "Excalibur Glowing Emissive Ores", "id": ""},
+      {"name": "Glowing Emissive Amethyst", "id": ""},
+      {"name": "Glowing Emissive Ancient Debris", "id": ""},
+      {"name": "Glowing Emissive Deep Dark", "id": ""},
+      {"name": "Glowing Emissive End", "id": ""},
+      {"name": "Glowing Emissive Extras", "id": ""},
+      {"name": "Glowing Emissive Light Sources", "id": ""},
+      {"name": "Glowing Emissive Mobs", "id": ""},
+      {"name": "Glowing Emissive Nether", "id": ""},
+      {"name": "Glowing Emissive Pale Garden", "id": ""},
+      {"name": "Glowing Emissive Redstone", "id": ""}
+    ]
+
 jobs:
   package:
     runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+
     steps:
       - name: Check out release
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
         with:
           ref: ${{ github.event.release.tag_name }}
 
-      - name: Create resource pack bundle
+      - name: Create resource packs
         shell: bash
+        env:
+          MODRINTH_PROJECTS: ${{ env.MODRINTH_PROJECTS }}
         run: |
           python3 - <<'PY'
           import os
+          import json
           from pathlib import Path
           from zipfile import ZIP_DEFLATED, ZipFile
 
-          output = Path(os.environ["RUNNER_TEMP"]) / "resource-packs"
-          output.mkdir(parents=True, exist_ok=True)
+          temp = Path(os.environ["RUNNER_TEMP"])
+          output = temp / "resource-packs"
+          output.mkdir()
+
           packs = sorted(
               path for path in Path.cwd().iterdir()
               if path.is_dir() and (path / "pack.mcmeta").is_file()
@@ -33,30 +59,101 @@ jobs:
           if not packs:
               raise SystemExit("No resource packs found.")
 
-          names = set()
+          projects = json.loads(os.environ["MODRINTH_PROJECTS"])
+          project_ids = {project["name"]: project["id"].strip() for project in projects}
+          configured_names = set(project_ids)
+          pack_names = {pack.name for pack in packs}
+          missing_configs = sorted(pack_names - configured_names)
+          stale_configs = sorted(configured_names - pack_names)
+          if missing_configs:
+              raise SystemExit(f"Missing Modrinth configuration for: {', '.join(missing_configs)}")
+          if stale_configs:
+              raise SystemExit(f"Unknown entries in MODRINTH_PROJECTS: {', '.join(stale_configs)}")
+
           archives = []
           for pack in packs:
-              name = pack.name.removeprefix("§l").removesuffix("§r§8")
-              if not name or name in names:
-                  raise SystemExit(f"Invalid or duplicate archive name for {pack.name!r}")
-              names.add(name)
-
-              archive_name = f"§l{name}§r§8.zip"
+              archive_name = f"§l{pack.name}§r§8.zip"
               archive_path = output / archive_name
               with ZipFile(archive_path, "w", ZIP_DEFLATED) as archive:
                   for file in sorted(pack.rglob("*")):
-                      if file.is_file():
+                      if file.is_file() and file.name != ".DS_Store":
                           archive.write(file, file.relative_to(pack))
               archives.append(archive_path)
               print(f"Packaged {pack.name} as {archive_name}")
 
-          with ZipFile(output.parent / "UNZIP_ME.zip", "w") as bundle:
+          bundle_path = temp / "UNZIP_ME.zip"
+          with ZipFile(bundle_path, "w", ZIP_DEFLATED) as bundle:
               for archive in archives:
                   bundle.write(archive, archive.name)
+
+          print(f"Created {bundle_path}")
           PY
 
-      - name: Upload bundle to release
+      - name: Create publish matrix
+        id: matrix
         env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/UNZIP_ME.zip" --clobber
+          MODRINTH_PROJECTS: ${{ env.MODRINTH_PROJECTS }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          import os
+
+          projects = json.loads(os.environ["MODRINTH_PROJECTS"])
+          matrix = []
+          for project in projects:
+              project_id = project["id"].strip()
+              if project_id:
+                  matrix.append({
+                      "name": project["name"],
+                      "id": project_id,
+                      "file": f"§l{project['name']}§r§8.zip",
+                  })
+          print("matrix=" + json.dumps(matrix, ensure_ascii=False))
+          PY
+
+      - name: Upload packaged files
+        uses: actions/upload-artifact@v4
+        with:
+          name: resource-packs
+          path: ${{ runner.temp }}/resource-packs
+
+      - name: Publish bundle to GitHub
+        uses: Kira-NT/mc-publish@v3
+        with:
+          github-token: ${{ github.token }}
+          github-files: ${{ runner.temp }}/UNZIP_ME.zip
+          loaders: minecraft
+          game-versions: ${{ env.MINECRAFT_VERSION }}
+
+  modrinth:
+    needs: package
+    if: needs.package.outputs.matrix != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include: ${{ fromJSON(needs.package.outputs.matrix) }}
+
+    steps:
+      - name: Check Modrinth token
+        env:
+          MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
+        run: |
+          if [ -z "$MODRINTH_TOKEN" ]; then
+            echo "::error::The MODRINTH_TOKEN secret is not configured."
+            exit 1
+          fi
+
+      - name: Download packaged resources
+        uses: actions/download-artifact@v4
+        with:
+          name: resource-packs
+          path: packs
+
+      - name: Publish ${{ matrix.name }} to Modrinth
+        uses: Kira-NT/mc-publish@v3
+        with:
+          modrinth-id: ${{ matrix.id }}
+          modrinth-token: ${{ secrets.MODRINTH_TOKEN }}
+          modrinth-files: packs/${{ matrix.file }}
+          loaders: minecraft
+          game-versions: ${{ env.MINECRAFT_VERSION }}
