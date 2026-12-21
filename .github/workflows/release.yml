@@ -57,7 +57,7 @@ jobs:
 
               with ZipFile(archive_path, "w", ZIP_DEFLATED) as archive:
                   for file in sorted(pack.rglob("*")):
-                      if file.is_file() and file != publishing_file:
+                      if file.is_file() and file not in (publishing_file, pack / "README.md"):
                           archive.write(file, file.relative_to(pack))
 
               return archive_path, archive_name
@@ -89,6 +89,10 @@ jobs:
               matrix = []
               for pack in packs:
                   project_id = load_modrinth_id(pack)
+                  readme = pack / "README.md"
+                  if not readme.is_file() or not readme.read_text(encoding="utf-8").strip():
+                      raise SystemExit(f"Missing or empty description: {readme}")
+
                   archive_path, archive_name = create_pack_archive(pack, output)
                   archives.append(archive_path)
 
@@ -136,6 +140,11 @@ jobs:
         include: ${{ fromJSON(needs.package.outputs.matrix) }}
 
     steps:
+      - name: Check out release
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+
       - name: Check Modrinth token
         env:
           MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
@@ -159,3 +168,50 @@ jobs:
           modrinth-files: packs/${{ matrix.file }}
           loaders: minecraft
           game-versions: ${{ env.MINECRAFT_VERSION }}
+
+      - name: Update ${{ matrix.name }} description on Modrinth
+        env:
+          MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
+          MODRINTH_PROJECT: ${{ matrix.id }}
+          PACK_NAME: ${{ matrix.name }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          from urllib.error import HTTPError, URLError
+          from urllib.parse import quote
+          from urllib.request import Request, urlopen
+
+          readme = Path("src") / os.environ["PACK_NAME"] / "README.md"
+          body = readme.read_text(encoding="utf-8")
+          if not body.strip():
+              raise SystemExit(f"Description is empty: {readme}")
+
+          project = quote(os.environ["MODRINTH_PROJECT"], safe="")
+          request = Request(
+              f"https://api.modrinth.com/v2/project/{project}",
+              data=json.dumps({"body": body}).encode("utf-8"),
+              headers={
+                  "Authorization": os.environ["MODRINTH_TOKEN"],
+                  "Content-Type": "application/json",
+                  "User-Agent": "felixgabel/mc-emissive-textures (GitHub Actions)",
+              },
+              method="PATCH",
+          )
+          try:
+              with urlopen(request, timeout=30) as response:
+                  if response.status != 204:
+                      raise SystemExit(
+                          f"Unexpected response updating {readme}: HTTP {response.status}"
+                      )
+          except HTTPError as error:
+              raise SystemExit(
+                  f"Failed to update {readme}: HTTP {error.code} {error.reason}"
+              ) from error
+          except URLError as error:
+              raise SystemExit(f"Failed to update {readme}: {error.reason}") from error
+
+          print(f"Updated Modrinth description from {readme}")
+          PY
