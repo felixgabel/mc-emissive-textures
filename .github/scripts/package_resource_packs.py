@@ -1,3 +1,8 @@
+# to run this script locally:
+# tmp_dir="$(mktemp -d)"
+# RUNNER_TEMP="$tmp_dir" GITHUB_OUTPUT="$tmp_dir/github-output" \
+#   python3 .github/scripts/package_resource_packs.py
+
 import json
 import os
 from pathlib import Path
