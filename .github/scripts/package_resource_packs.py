@@ -6,6 +6,7 @@
 import json
 import os
 from pathlib import Path
+from shutil import copyfile
 from zipfile import ZIP_DEFLATED, ZipFile
 
 
@@ -31,8 +32,7 @@ def load_publishing_settings(pack: Path) -> tuple[str, str]:
     return settings["modrinth"].strip(), summary.strip()
 
 
-def create_pack_archive(pack: Path, output: Path) -> tuple[Path, str]:
-    archive_name = f"§l{pack.name}§r§8.zip"
+def create_pack_archive(pack: Path, output: Path, archive_name: str) -> Path:
     archive_path = output / archive_name
     publishing_file = pack / "publishing.json"
 
@@ -44,13 +44,15 @@ def create_pack_archive(pack: Path, output: Path) -> tuple[Path, str]:
             ):
                 archive.write(file, file.relative_to(pack))
 
-    return archive_path, archive_name
+    return archive_path
 
 
 def main() -> None:
     temp = Path(os.environ["RUNNER_TEMP"])
     output = temp / "resource-packs"
     output.mkdir()
+    github_output_dir = temp / "github-release-assets"
+    github_output_dir.mkdir()
 
     packs = sorted(
         path for path in Path("src").iterdir()
@@ -69,7 +71,6 @@ def main() -> None:
             f"Missing publishing.json for: {', '.join(missing_configs)}"
         )
 
-    archives = []
     matrix = []
     for pack in packs:
         project_id, summary = load_publishing_settings(pack)
@@ -97,31 +98,33 @@ def main() -> None:
             if icon.suffix == ".gif" and signature[:6] not in (b"GIF87a", b"GIF89a"):
                 raise SystemExit(f"Modrinth icon is not a GIF: {icon}")
 
-        archive_path, archive_name = create_pack_archive(pack, output)
-        archives.append(archive_path)
+        modrinth_archive_name = f"§l{pack.name}§r§8.zip"
+        archive_path = create_pack_archive(pack, output, modrinth_archive_name)
+        github_archive_name = f"{pack.name.replace(' ', '_')}.zip"
+        copyfile(archive_path, github_output_dir / github_archive_name)
 
         if project_id:
             matrix.append(
                 {
                     "name": pack.name,
                     "id": project_id,
-                    "file": archive_name,
+                    "file": modrinth_archive_name,
                     "summary": summary,
                     "icon": icon.suffix[1:] if icon is not None else "",
                 }
             )
-        print(f"Packaged {pack.name} as {archive_name}")
+        print(
+            f"Packaged {pack.name} as {modrinth_archive_name} for Modrinth "
+            f"and {github_archive_name} for GitHub"
+        )
 
-    bundle_path = temp / "UNZIP_ME.zip"
-    with ZipFile(bundle_path, "w", ZIP_DEFLATED) as bundle:
-        for archive in archives:
-            bundle.write(archive, archive.name)
-
-    print(f"Created {bundle_path}")
     with open(
         os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8"
-    ) as github_output:
-        print("matrix=" + json.dumps(matrix, ensure_ascii=False), file=github_output)
+    ) as github_output_file:
+        print(
+            "matrix=" + json.dumps(matrix, ensure_ascii=False),
+            file=github_output_file,
+        )
 
 
 if __name__ == "__main__":

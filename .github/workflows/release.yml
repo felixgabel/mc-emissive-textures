@@ -33,11 +33,11 @@ jobs:
           name: resource-packs
           path: ${{ runner.temp }}/resource-packs
 
-      - name: Publish bundle to GitHub
+      - name: Publish resource packs to GitHub
         uses: Kira-NT/mc-publish@v3
         with:
           github-token: ${{ github.token }}
-          github-files: ${{ runner.temp }}/UNZIP_ME.zip
+          github-files: ${{ runner.temp }}/github-release-assets/*.zip
           loaders: minecraft
           game-versions: ${{ env.MINECRAFT_VERSION }}
 
