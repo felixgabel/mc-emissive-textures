@@ -76,6 +76,7 @@ jobs:
           modrinth-id: ${{ matrix.id }}
           modrinth-token: ${{ secrets.MODRINTH_TOKEN }}
           modrinth-files: packs/${{ matrix.file }}
+          modrinth-changelog: ""
           loaders: minecraft
           game-versions: ${{ env.MINECRAFT_VERSION }}
 
